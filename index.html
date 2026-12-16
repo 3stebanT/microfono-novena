@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Micrófono Novena</title>
+<style>
+  :root{--bg:#0f3d2e;--card:#14503c;--red:#e5574c;--gold:#f4c542;--txt:#fff8e8}
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;background:var(--bg);color:var(--txt);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;display:flex;justify-content:center}
+  main{width:100%;max-width:440px;padding:20px 18px 40px}
+  h1{font-size:24px;margin:4px 0 2px;text-align:center}
+  .sub{text-align:center;opacity:.8;margin:0 0 18px;font-size:14px}
+  #btn{display:block;margin:10px auto 18px;width:190px;height:190px;border-radius:50%;border:6px solid var(--gold);background:var(--red);color:#fff;font-size:22px;font-weight:700;cursor:pointer;box-shadow:0 8px 24px rgba(0,0,0,.35);transition:transform .1s}
+  #btn:active{transform:scale(.96)}
+  #btn.on{background:#1f8a4c}
+  .meter{height:14px;background:#0a2a20;border-radius:8px;overflow:hidden;margin:0 0 6px}
+  .meter div{height:100%;width:0;background:linear-gradient(90deg,#3ecf6e,var(--gold),var(--red));transition:width .05s}
+  #estado{text-align:center;font-size:14px;min-height:20px;margin-bottom:14px}
+  .card{background:var(--card);border-radius:14px;padding:14px 16px;margin-bottom:12px}
+  label{display:flex;justify-content:space-between;align-items:center;font-size:16px;gap:10px}
+  input[type=range]{width:100%;margin-top:10px;accent-color:var(--gold)}
+  input[type=checkbox]{width:24px;height:24px;accent-color:var(--gold)}
+  .hint{font-size:13px;opacity:.75;margin-top:6px}
+  details{font-size:14px;line-height:1.5}
+  summary{font-weight:600;cursor:pointer}
+</style>
+</head>
+<body>
+<main>
+  <h1>🎤 Micrófono Novena</h1>
+  <p class="sub">Habla por el celular y suena por el parlante</p>
+
+  <button id="btn">Activar<br>micrófono</button>
+  <div class="meter"><div id="nivel"></div></div>
+  <div id="estado">Primero conecta el parlante por Bluetooth en los ajustes del celular, luego toca el botón.</div>
+
+  <div class="card">
+    <label>Volumen <span id="volTxt">100%</span></label>
+    <input id="vol" type="range" min="0" max="300" value="100">
+    <div class="hint">Si pita, bájale aquí antes de bajarle al parlante.</div>
+  </div>
+
+  <div class="card">
+    <label>Anti-pitido (anti-acople) <input id="anti" type="checkbox" checked></label>
+    <div class="hint">Corta los agudos y bajos que más pitan y deja la voz clara.</div>
+  </div>
+
+  <div class="card">
+    <label>Quitar ruido de fondo <input id="ruido" type="checkbox" checked></label>
+    <div class="hint">Al cambiarlo, el micrófono se reinicia.</div>
+  </div>
+
+  <div class="card">
+    <details>
+      <summary>Consejos para que suene bien</summary>
+      • <b>Bluetooth:</b> empareja el parlante en Ajustes → Bluetooth antes de abrir esta página. La voz sale con un pequeño retraso (normal en Bluetooth); con cable auxiliar casi no se nota.<br>
+      • Si suena bajito o "como llamada", apaga el micrófono, desconecta y vuelve a conectar el Bluetooth, y préndelo otra vez.<br>
+      • Habla a un lado o detrás del parlante, nunca de frente.<br>
+      • Pon el celular a un palmo de la boca.<br>
+      • Deja la pantalla encendida mientras hablas.
+    </details>
+  </div>
+</main>
+<script>
+let ctx, stream, src, chain = [], gain, analyser, raf, on = false;
+const $ = id => document.getElementById(id);
+
+async function start(){
+  try{
+    const ruido = $('ruido').checked;
+    stream = await navigator.mediaDevices.getUserMedia({audio:{
+      // echoCancellation apagado: si se prende, Android pasa el Bluetooth a "modo llamada"
+      // y el parlante suena bajito y como teléfono.
+      echoCancellation: false, noiseSuppression: ruido, autoGainControl: false,
+      latency: 0, channelCount: 1
+    }});
+    ctx = ctx || new (window.AudioContext||window.webkitAudioContext)({latencyHint:'interactive'});
+    if (ctx.state === 'suspended') await ctx.resume();
+    src = ctx.createMediaStreamSource(stream);
+    gain = ctx.createGain(); gain.gain.value = $('vol').value/100;
+    analyser = ctx.createAnalyser(); analyser.fftSize = 512;
+    build();
+    on = true; $('btn').classList.add('on'); $('btn').innerHTML = 'Micrófono<br>ENCENDIDO';
+    $('estado').textContent = 'Habla ahora. Toca de nuevo para apagar.';
+    meter();
+  }catch(e){
+    $('estado').textContent = (e && e.name === 'NotAllowedError')
+      ? 'No hay permiso para el micrófono. Ábrelo en Chrome y dale "Permitir".'
+      : 'No se pudo abrir el micrófono: ' + (e.message||e);
+  }
+}
+
+function build(){
+  // desconectar cadena anterior
+  try{ src.disconnect(); chain.forEach(n=>n.disconnect()); }catch(_){}
+  chain = [];
+  let last = src;
+  if ($('anti').checked){
+    const hp = ctx.createBiquadFilter(); hp.type='highpass'; hp.frequency.value=150;
+    const lp = ctx.createBiquadFilter(); lp.type='lowpass'; lp.frequency.value=5000;
+    const n1 = ctx.createBiquadFilter(); n1.type='peaking'; n1.frequency.value=2500; n1.Q.value=2; n1.gain.value=-6;
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value=-24; comp.ratio.value=6; comp.attack.value=0.003; comp.release.value=0.15;
+    chain = [hp, lp, n1, comp];
+  }
+  for (const n of chain){ last.connect(n); last = n; }
+  last.connect(gain); gain.connect(analyser); analyser.connect(ctx.destination);
+}
+
+function stop(){
+  on = false; cancelAnimationFrame(raf);
+  if (stream) stream.getTracks().forEach(t=>t.stop());
+  try{ src.disconnect(); gain.disconnect(); analyser.disconnect(); }catch(_){}
+  $('nivel').style.width = '0';
+  $('btn').classList.remove('on'); $('btn').innerHTML = 'Activar<br>micrófono';
+  $('estado').textContent = 'Micrófono apagado.';
+}
+
+function meter(){
+  const d = new Uint8Array(analyser.fftSize);
+  const loop = () => {
+    analyser.getByteTimeDomainData(d);
+    let m = 0; for (const v of d) m = Math.max(m, Math.abs(v-128));
+    $('nivel').style.width = Math.min(100, m/128*160) + '%';
+    raf = requestAnimationFrame(loop);
+  };
+  loop();
+}
+
+$('btn').onclick = () => on ? stop() : start();
+$('vol').oninput = e => { $('volTxt').textContent = e.target.value + '%'; if (gain) gain.gain.value = e.target.value/100; };
+$('anti').onchange = () => { if (on) build(); };
+$('ruido').onchange = () => { if (on){ stop(); start(); } };
+</script>
+</body>
+</html>
